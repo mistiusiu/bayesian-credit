@@ -76,11 +76,17 @@ def _epoch_strings(s: pd.Series) -> pd.Series:
     return s.astype(str)
 
 
-def _prepare(df: pd.DataFrame, required: Sequence[str]) -> pd.DataFrame:
+def _prepare(df: pd.DataFrame, required: Sequence[str], optional: Sequence[str] | None = None) -> pd.DataFrame:
+    """A normalised copy of the decision log. With ``optional`` only ``required`` + those
+    columns are copied (a full-scale log has tens of millions of rows); otherwise all."""
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise KeyError(f"decision log is missing columns {missing}")
-    out = df.copy()
+    if optional is None:
+        out = df.copy()
+    else:
+        keep = set(required) | set(optional)
+        out = df.loc[:, [c for c in df.columns if c in keep]].copy()
     if "epoch" in out.columns:
         out["epoch"] = _epoch_strings(out["epoch"])
     if "policy" in out.columns:
@@ -108,7 +114,7 @@ def cumulative_reward(df: pd.DataFrame) -> pd.DataFrame:
     sum, and the ``realized`` reward where known (unknown rewards contribute 0)."""
     if _is_empty(df):
         return _empty(CUMULATIVE_REWARD_COLUMNS)
-    d = _prepare(df, ["policy", "epoch", "expected_reward"])
+    d = _prepare(df, ["policy", "epoch", "expected_reward"], optional=("realized_reward",))
     d["_realized"] = d["realized_reward"] if "realized_reward" in d.columns else np.nan
     out = (
         d.groupby(["policy", "epoch"], sort=True)
@@ -132,7 +138,7 @@ def cumulative_regret(df: pd.DataFrame) -> pd.DataFrame:
     """
     if _is_empty(df):
         return _empty(CUMULATIVE_REGRET_COLUMNS)
-    d = _prepare(df, ["policy", "epoch", "expected_reward", "oracle_reward"])
+    d = _prepare(df, ["policy", "epoch", "expected_reward", "oracle_reward"], optional=())
     d["_regret"] = d["oracle_reward"] - d["expected_reward"]
     out = (
         d.groupby(["policy", "epoch"], sort=True)
@@ -172,7 +178,7 @@ def selection_frequency(df: pd.DataFrame, arm_space: ArmSpace) -> pd.DataFrame:
     the policy's decisions; arms outside the arm space are ignored."""
     if _is_empty(df):
         return _empty(SELECTION_COLUMNS)
-    d = _prepare(df, ["policy", "arm"])
+    d = _prepare(df, ["policy", "arm"], optional=())
     arms = arm_space.to_frame().loc[:, ["arm", "term", "amount", "rate"]]
     policies = sorted(d["policy"].unique())
     counts = d.dropna(subset=["arm"]).astype({"arm": np.int64}).groupby(["policy", "arm"]).size()
@@ -194,7 +200,7 @@ def decline_rate(df: pd.DataFrame, by_epoch: bool = True) -> pd.DataFrame:
     if _is_empty(df):
         return _empty(cols)
     keys = ["policy", "epoch"] if by_epoch else ["policy"]
-    d = _prepare(df, keys)
+    d = _prepare(df, keys, optional=("declined", "amount"))
     if "declined" not in d.columns:
         raise KeyError("decision log needs 'declined' or 'amount' to compute decline rates")
     out = (
@@ -222,7 +228,7 @@ def profitability_vs_historical(
     """
     if _is_empty(df):
         return _empty(PROFIT_COLUMNS)
-    d = _prepare(df, ["policy", "expected_reward"])
+    d = _prepare(df, ["policy", "expected_reward"], optional=("realized_reward",))
     d["_realized"] = d["realized_reward"] if "realized_reward" in d.columns else np.nan
     out = (
         d.groupby("policy", sort=True)
