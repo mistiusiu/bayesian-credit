@@ -40,7 +40,7 @@ heavier one.
 |---|---|---|---|
 | Needs | Docker + Compose v2 | `make setup` (Poetry `.venv`), Docker for Postgres/Temporal | an applied `deploy/k8s` kustomization, `kubectl` |
 | Starts | builds the images, `up` with `deploy/docker/docker-compose.ablation.yml` | `make infra`, then the API on `:API_PORT` (8010) and one worker as local processes (stopped on exit) | nothing: sizes the worker Deployment, copies the CSV onto the PVC if missing, port-forwards `svc/api` to `:LOCAL_PORT` (18000) |
-| Worker | 1 job at a time, `ABLATION_WORKER_MEMORY` (9g) / `ABLATION_WORKER_CPUS` (10), no swap | 1 job at a time, no memory limit (the host's) | 1 job at a time, limits = requests = `ABLATION_WORKER_MEMORY` (as Gi) / `ABLATION_WORKER_CPUS` |
+| Worker | 1 job at a time, `ABLATION_WORKER_MEMORY` (9g) / `ABLATION_WORKER_CPUS` (10), no swap; API `ABLATION_API_MEMORY` (6g) for full-scale reports | 1 job at a time, no memory limit (the host's) | 1 job at a time, limits = requests = `ABLATION_WORKER_MEMORY` (as Gi) / `ABLATION_WORKER_CPUS` |
 | Memory probe | the worker container's cgroup | RSS of the `run_job` processes | the worker pod's cgroup |
 | Console | http://localhost:8080 | `make web` (http://localhost:5173) | the Ingress (`bayesian-credit.local`) |
 
