@@ -351,6 +351,14 @@ JSON lists; and checkpoints are pickled straight into the file. On the pilot's h
 (all variables, cold, 50k borrowers, 7 trips) peak memory fell from 6.1 to 4.0 GB with
 bit-identical outputs.
 
+**The evaluation report at full scale.** A full replay logs ~20 million decisions, which the
+report reads back. It loads only the columns it uses (`REPORT_DECISION_COLUMNS`) into arrays
+allocated once (no `pd.concat` copy), fills `simulated_reward` from the feedback log filtered
+inside Arrow and joined by an int64-key lookup in chunks (no merge), compares text columns
+without building per-row strings, and the evaluation helpers copy only the columns they read.
+A finished runner first releases its dataset table (reloaded from the parquet on access). The
+report of a 19.5M-decision run peaks at about 4 GB instead of over 6 GB, with the same values.
+
 ## 10. Known modelling caveat (and what was done about it)
 
 Originally the Stage-1 leaf posterior of an arm never observed for a group equalled the

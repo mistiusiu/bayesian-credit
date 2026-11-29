@@ -38,7 +38,11 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from ..exceptions import CheckpointError
 from .events import JSONLSink, SimulationEvent, jsonable, utc_now
@@ -144,6 +148,38 @@ def atomic_write_parquet(path: str | os.PathLike[str], df: pd.DataFrame, fsync: 
     return p
 
 
+#: Decision rows per chunk when simulated rewards are looked up.
+_LOOKUP_CHUNK = 2_000_000
+
+
+def _lookup_reward(dec: pd.DataFrame, sim: pd.DataFrame) -> np.ndarray:
+    """``sim["reward"]`` aligned to the ``(policy, loan_id)`` rows of ``dec`` (NaN where none):
+    a left join on unique keys, done as an int64-key lookup in chunks of ``dec`` (no merge,
+    no full-length temporaries over tens of millions of decisions)."""
+    out = np.full(len(dec), np.nan)
+    if not len(sim):
+        return out
+    sim_loans = sim["loan_id"].to_numpy(dtype=np.int64)
+    if sim_loans.max(initial=0) >= 2**40 or dec["loan_id"].max() >= 2**40:
+        merged = dec.loc[:, ["policy", "loan_id"]].merge(sim, on=["policy", "loan_id"], how="left")
+        return merged["reward"].to_numpy(dtype=float)
+    sim_codes, sim_names = pd.factorize(sim["policy"])
+    index = {str(v): i for i, v in enumerate(sim_names)}
+    lookup = pd.Index(sim_codes.astype(np.int64) * 2**40 + sim_loans)  # unique (deduplicated pairs)
+    rewards = sim["reward"].to_numpy(dtype=float)
+    policy, loan_id = dec["policy"], dec["loan_id"]
+    for lo in range(0, len(dec), _LOOKUP_CHUNK):
+        hi = min(lo + _LOOKUP_CHUNK, len(dec))
+        codes, names = pd.factorize(policy.iloc[lo:hi])
+        remap = np.array([index.get(str(v), -1) for v in names], dtype=np.int64)
+        pc_ = remap[codes]
+        keys = np.where(pc_ >= 0, pc_ * 2**40 + loan_id.iloc[lo:hi].to_numpy(dtype=np.int64), -1)
+        pos = lookup.get_indexer(keys)
+        hit = pos >= 0
+        out[lo:hi][hit] = rewards[pos[hit]]
+    return out
+
+
 def read_parquet_snapshot(path: str | Path) -> pd.DataFrame:
     """Read a parquet file that a writer may be replacing (:func:`atomic_write_parquet`).
 
@@ -191,15 +227,80 @@ def _epoch_files(directory: Path) -> list[tuple[str, Path]]:
     return sorted(out)
 
 
-def _read_epoch_frames(directory: Path) -> pd.DataFrame | None:
+def _read_epoch_frames(directory: Path, columns: Iterable[str] | None = None) -> pd.DataFrame | None:
+    """Every epoch file of ``directory`` as one frame, in epoch order (only ``columns``, the
+    ones present, when given).
+
+    Numeric and boolean columns are filled file by file into arrays allocated once for all
+    rows, and the frame is assembled from them without a copy, so a full-scale run's tens of
+    millions of decision rows are held once rather than twice (``pd.concat``); string
+    columns are concatenated per column. Files that do not share one column set and dtype
+    per column fall back to ``pd.concat``."""
     files = _epoch_files(directory)
     if not files:
         return None
-    frames = [read_parquet_snapshot(p) for _, p in files]
-    frames = [f for f in frames if len(f.columns)]
-    if not frames:
+    paths = [p for _, p in files]
+    try:
+        return _read_preallocated(paths, None if columns is None else list(columns))
+    except _Mixed:
+        frames = [read_parquet_snapshot(p) for p in paths]
+        frames = [f for f in frames if len(f.columns)]
+        if not frames:
+            return None
+        out = pd.concat(frames, ignore_index=True)
+        return out if columns is None else out.loc[:, [c for c in columns if c in out.columns]]
+
+
+class _Mixed(Exception):
+    """Epoch files whose columns or dtypes differ (handled by ``pd.concat``)."""
+
+
+def _read_preallocated(paths: list[Path], columns: list[str] | None) -> pd.DataFrame | None:
+    total = 0
+    for p in paths:
+        with open(p, "rb") as fh:
+            total += pq.ParquetFile(fh).metadata.num_rows
+    names: list[str] | None = None
+    arrays: dict[str, Any] = {}
+    offset = 0
+    for p in paths:
+        with open(p, "rb") as fh:  # one descriptor pins the inode (see read_parquet_snapshot)
+            schema = pq.ParquetFile(fh).schema_arrow.names
+            want = schema if columns is None else [c for c in columns if c in schema]
+            fh.seek(0)
+            df = pd.read_parquet(fh, engine="pyarrow", columns=want)
+        if not len(df.columns):
+            continue
+        if names is None:
+            names = list(df.columns)
+        elif list(df.columns) != names:
+            raise _Mixed
+        n = len(df)
+        for c in names:
+            s = df[c]
+            dt = s.dtype
+            if c not in arrays:
+                if isinstance(dt, np.dtype) and dt.kind in "biuf":
+                    arrays[c] = np.empty(total, dtype=dt)
+                else:
+                    arrays[c] = []
+            target = arrays[c]
+            if isinstance(target, np.ndarray):
+                if dt != target.dtype:
+                    raise _Mixed
+                target[offset : offset + n] = s.to_numpy()
+            else:
+                if isinstance(dt, np.dtype) and dt.kind in "biuf":
+                    raise _Mixed
+                target.append(s)
+        offset += n
+    if names is None:
         return None
-    return pd.concat(frames, ignore_index=True)
+    data = {}
+    for c in names:
+        v = arrays[c]
+        data[c] = v[:offset] if isinstance(v, np.ndarray) else pd.concat(v, ignore_index=True)
+    return pd.DataFrame(data, copy=False)
 
 
 # ======================================================================================
@@ -551,24 +652,43 @@ class RunDirectory:
     def decision_epochs(self) -> list[str]:
         return [e for e, _ in _epoch_files(self.decisions_dir)]
 
-    def read_decisions(self, fill_feedback: bool = True) -> pd.DataFrame:
-        """All decision logs, epoch order; ``simulated_reward`` filled from ``feedback/``."""
-        dec = _read_epoch_frames(self.decisions_dir)
+    def read_decisions(self, fill_feedback: bool = True, columns: Iterable[str] | None = None) -> pd.DataFrame:
+        """All decision logs, epoch order (only ``columns`` when given); ``simulated_reward``
+        filled from ``feedback/``."""
+        cols = None if columns is None else list(columns)
+        if fill_feedback and cols is not None:
+            cols += [c for c in ("policy", "loan_id") if c not in cols]
+        dec = _read_epoch_frames(self.decisions_dir, cols)
         if dec is None:
             return pd.DataFrame()
-        if fill_feedback:
-            fb = self.read_feedback()
-            if fb is not None and len(fb) and "simulated_reward" in dec.columns:
-                sim = fb.loc[fb["source"] == "simulated", ["policy", "loan_id", "reward"]]
+        if fill_feedback and "simulated_reward" in dec.columns:
+            sim = self._simulated_feedback()
+            if sim is not None and len(sim):
                 sim = sim.drop_duplicates(["policy", "loan_id"], keep="last")
-                merged = dec.loc[:, ["policy", "loan_id"]].merge(sim, on=["policy", "loan_id"], how="left")
-                fill = merged["reward"].to_numpy(dtype=float)
+                fill = _lookup_reward(dec, sim)
                 cur = dec["simulated_reward"].to_numpy(dtype=float)
-                dec = dec.assign(simulated_reward=pd.Series(cur, index=dec.index).where(pd.notna(cur), fill))
+                dec["simulated_reward"] = np.where(np.isnan(cur), fill, cur)
         return dec
 
-    def read_feedback(self) -> pd.DataFrame | None:
-        return _read_epoch_frames(self.feedback_dir)
+    def read_feedback(self, columns: Iterable[str] | None = None) -> pd.DataFrame | None:
+        return _read_epoch_frames(self.feedback_dir, columns)
+
+    def _simulated_feedback(self) -> pd.DataFrame | None:
+        """``(policy, loan_id, reward)`` of the simulated terminal rewards, in file order;
+        filtered inside Arrow so the full feedback log never becomes a pandas frame."""
+        tables = []
+        for _, p in _epoch_files(self.feedback_dir):
+            with open(p, "rb") as fh:
+                if "source" not in pq.ParquetFile(fh).schema_arrow.names:
+                    continue
+                fh.seek(0)
+                t = pq.read_table(fh, columns=["policy", "loan_id", "reward", "source"])
+            t = t.filter(pc.equal(t["source"], "simulated")).drop_columns(["source"])
+            if t.num_rows:
+                tables.append(t)
+        if not tables:
+            return None
+        return pa.concat_tables(tables, promote_options="permissive").to_pandas()
 
     def read_arms(self) -> pd.DataFrame | None:
         return _read_epoch_frames(self.arms_dir)

@@ -4,8 +4,15 @@
 #
 # ABLATION_WORKER_MEMORY / ABLATION_WORKER_CPUS size the worker (defaults: 9g, 10 CPUs, for a 16 GB /
 # 12-thread machine running nothing else). Swap is off for the worker (memswap_limit = memory), so a
-# job that outgrows the limit is stopped instead of pushing the host into swap.
+# job that outgrows the limit is stopped instead of pushing the host into swap. The API builds a
+# run's evaluation report when it is first opened (about 4 GB for a full-scale run's ~20 million
+# decisions, then cached), so ABLATION_API_MEMORY (default 6g) lifts the base file's 4g.
 services:
+  api:
+    deploy:
+      resources:
+        limits:
+          memory: ${ABLATION_API_MEMORY:-6g}
   worker:
     environment:
       TEMPORAL_WORKER_CONCURRENCY: "1"

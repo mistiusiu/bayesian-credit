@@ -527,3 +527,30 @@ def test_sigkill_mid_run_then_resume_matches_an_uninterrupted_run(tmp_path):
     ref = _prepare_worker_dir(tmp_path, "reference", sim)
     assert SimulationRunner.from_run_dir(ref.path, install_signal_handlers=False).run().status == "completed"
     assert_same_run(ref.path, rd.path)
+
+
+def test_a_finished_run_releases_its_table_and_reloads_the_same(finished):
+    """Before its report a completed run drops the replayed table; later access reloads it."""
+    runner = finished["runner"]
+    before = runner.table.copy()
+    runner._release_for_report()
+    assert runner._table is None
+    after = runner.table  # reloaded from the dataset parquet named in config.json
+    pd.testing.assert_frame_equal(after.reset_index(drop=True), before.reset_index(drop=True), check_exact=True)
+
+
+def test_report_reads_match_full_reads_and_the_reward_join(finished, monkeypatch):
+    from bayesian_credit.evaluation.report import REPORT_DECISION_COLUMNS
+    from bayesian_credit.simulation import store
+
+    rd = RunDirectory(finished["path"])
+    full = rd.read_decisions()
+    lean = rd.read_decisions(columns=REPORT_DECISION_COLUMNS)
+    pd.testing.assert_frame_equal(lean, full.loc[:, list(REPORT_DECISION_COLUMNS)], check_exact=True)
+    # the chunked int-key lookup equals a plain left merge, across chunk boundaries
+    fb = rd.read_feedback()
+    sim = fb.loc[fb["source"] == "simulated", ["policy", "loan_id", "reward"]].drop_duplicates(["policy", "loan_id"], keep="last")
+    merged = full.loc[:, ["policy", "loan_id"]].merge(sim, on=["policy", "loan_id"], how="left")["reward"].to_numpy(dtype=float)
+    monkeypatch.setattr(store, "_LOOKUP_CHUNK", 37)
+    np.testing.assert_array_equal(store._lookup_reward(full, sim), merged)
+    assert np.isfinite(merged).any()

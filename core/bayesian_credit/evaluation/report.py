@@ -42,6 +42,35 @@ from . import policy as pol
 
 __all__ = ["DIMENSIONS", "EvaluationReport"]
 
+
+def _text(s: pd.Series) -> pd.Series:
+    """``s`` for comparing with strings: text columns as they are (``astype(str)`` would build
+    a new Python string per row of a tens-of-millions-row log), anything else as ``str``."""
+    if isinstance(s.dtype, pd.StringDtype):
+        return s
+    if isinstance(s.dtype, pd.CategoricalDtype) and all(isinstance(v, str) for v in s.cat.categories):
+        return s
+    if s.dtype == object and all(isinstance(v, str) for v in pd.unique(s)):
+        return s
+    return s.astype(str)
+
+
+#: Decision-log columns the report reads (the log's ``group`` / ``meta_group_new`` are not used;
+#: a full-scale run logs tens of millions of decisions, so only these are loaded).
+REPORT_DECISION_COLUMNS = (
+    "epoch", "policy", "loan_id", "arm", "amount", "rate", "term", "declined", "expected_reward",
+    "oracle_reward", "realized_reward", "simulated_reward", "fallback", "historical_match",
+)
+
+
+def _load_decisions(rd: Any) -> pd.DataFrame:
+    from ..data.loader import release_memory
+
+    dec = rd.read_decisions(columns=REPORT_DECISION_COLUMNS)
+    release_memory()  # hand the reading buffers back before the sections run
+    return dec
+
+
 #: (key, label, G.7 axis) of the nine Table 11 rows.
 DIMENSIONS: tuple[tuple[str, str, str], ...] = (
     ("default_prediction", "Default prediction", "predictive"),
@@ -212,7 +241,7 @@ class EvaluationReport:
         if resilience is None:
             resilience = read_json(rd.path / "resilience.json")
         return cls(
-            decisions=rd.read_decisions(),
+            decisions=_load_decisions(rd),
             timeseries=rd.read_timeseries(),
             sentinel=rd.read_sentinel(),
             events=rd.events.read(),
@@ -263,7 +292,7 @@ class EvaluationReport:
         sim = self.config.get("simulation") or {}
         names = [str(p).replace(" ", "").lower() for p in sim.get("policies", [])]
         if len(self.decisions):
-            present = list(dict.fromkeys(self.decisions["policy"].astype(str).tolist()))
+            present = [str(v) for v in pd.unique(self.decisions["policy"])]  # first-appearance order
             names = [n for n in names if n in present] + [p for p in present if p not in names]
         return names
 
@@ -275,7 +304,7 @@ class EvaluationReport:
         dr = pol.decline_rate(dec, by_epoch=False)
         rows: dict[str, Any] = {}
         for name in self._policies():
-            sub = dec.loc[dec["policy"].astype(str) == name]
+            sub = dec.loc[_text(dec["policy"]) == name]
             p = prof.loc[prof["policy"] == name]
             lent = ~sub["declined"].to_numpy(dtype=bool)
             realized = sub["realized_reward"].to_numpy(dtype=float)
@@ -315,15 +344,15 @@ class EvaluationReport:
             return {"available": False}
         reg = pol.cumulative_regret(dec)
         conv = pol.convergence_epoch(reg)
-        epochs = sorted(dec["epoch"].astype(str).unique())
+        epochs = sorted({str(v) for v in pd.unique(dec["epoch"])})
         last = set(epochs[-_LAST_EPOCHS_CONCENTRATION:])
-        recent = dec.loc[dec["epoch"].astype(str).isin(last)]
+        recent = dec.loc[_text(dec["epoch"]).isin(last)]
         max_rate, max_amount = self._grid_maxima()
         rows: dict[str, Any] = {}
         for name in self._policies():
             r = reg.loc[reg["policy"] == name]
             c = conv.loc[conv["policy"] == name]
-            sub = recent.loc[recent["policy"].astype(str) == name]
+            sub = recent.loc[_text(recent["policy"]) == name]
             counts = sub["arm"].value_counts()
             conc = float(counts.iloc[:_TOP_ARMS].sum() / counts.sum()) if counts.sum() else None
             mix = pol.arm_mix(
@@ -343,7 +372,7 @@ class EvaluationReport:
                 "selection_concentration_top3": conc,
                 "top_arms_recent": [int(a) for a in counts.index[:_TOP_ARMS].tolist()],
                 "top_arm_labels_recent": [self._arm_label(int(a)) for a in counts.index[:_TOP_ARMS].tolist()],
-                "n_distinct_arms": int(dec.loc[dec["policy"].astype(str) == name, "arm"].nunique()),
+                "n_distinct_arms": int(dec.loc[_text(dec["policy"]) == name, "arm"].nunique()),
                 "selection_mix": mix,
             }
         return {
@@ -485,7 +514,7 @@ class EvaluationReport:
         out = []
         for name in self._policies():
             rows = ts.loc[ts["policy"].astype(str) == name] if len(ts) else ts
-            sub = dec.loc[dec["policy"].astype(str) == name] if len(dec) else dec
+            sub = dec.loc[_text(dec["policy"]) == name] if len(dec) else dec
             lent = ~sub["declined"].to_numpy(dtype=bool) if len(sub) else np.zeros(0, dtype=bool)
             n = int(len(sub))
             cum_reward = float(sub["expected_reward"].sum()) if n else 0.0
