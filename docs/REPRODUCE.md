@@ -80,6 +80,32 @@ numbers: every random draw is seeded and the simulation is deterministic (a kill
 is bit-identical, `scripts/run_pipeline.py`'s resilience check). Different CPU architectures or
 BLAS builds may differ in the last floating-point digits; use `--rtol 1e-6` there.
 
+## Snapshot and restore
+
+A full study takes hours of compute, so a finished platform can be moved instead of re-run:
+`scripts/snapshot.sh` bundles it into one file and `scripts/restore.sh` brings it back on any machine,
+in either mode, with every dataset, fit, simulation and study result as they were.
+
+```bash
+scripts/snapshot.sh docker                                   # or cli; -> data/snapshots/bayesian-credit-<host>-<time>.tar.zst + .sha256
+scripts/restore.sh bayesian-credit-<host>-<time>.tar.zst docker   # or cli; asks before replacing (--yes skips)
+```
+
+| Bundled | Left out |
+|---|---|
+| `MANIFEST.json`: commit, host, counts, sizes and the data roots the database's paths start with | Temporal's databases: every bundled job has finished, and a restored platform starts a fresh Temporal |
+| `db/bc.dump`: `pg_dump -Fc` of the application database | simulation `checkpoints/` (`--with-checkpoints`: only needed to resume an unfinished run) |
+| `data/artifacts/`: datasets' `loans.parquet` (`--no-datasets` leaves them out), fits, run directories, job logs | `data/raw/` (`--with-raw` adds the 1.8 GB CSV; otherwise `scripts/download_data.sh`) |
+| `data/runs/ablation-*`: results, `state.json`, `RESULTS.md`, PDFs, logs | loader caches, `data/runs/` pipeline runs |
+
+The snapshot refuses while a job is queued or running (`--force` overrides). `restore.sh` checks the
+`.sha256`, moves what it replaces to `data/backups/pre-restore-<time>/` (a `pg_dump` of the current
+database, `data/artifacts`, `data/runs/ablation-*`), loads the database, rewrites the absolute paths it
+stores (`/app/data/...` in Docker, `<repo>/data/...` in the CLI) to this machine's mode, migrates the
+schema up to the checkout, starts the stack (docker) and checks that every dataset, fit and run
+directory the database names is on disk. Rebuilding a study's results from the restored platform
+(`study.py summarize`, then `study.py compare` against the original) gives identical numbers.
+
 ## Cleaning up
 
 `scripts/ablation/clean.py` removes the intermediate files an analysis leaves behind and keeps
