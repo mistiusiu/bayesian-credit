@@ -534,6 +534,41 @@ class SimulationRunner:
         self.obs_default = t_def[self.obs_rows]
         self.obs_recovery = t["y_recovery_rate"].to_numpy(dtype=float, na_value=np.nan)[self.obs_rows]
 
+    # ----- the dataset (released after the run, reloaded on demand) ---------------------------------
+    @property
+    def table(self) -> pd.DataFrame:
+        """The LoanTable being replayed. A completed run releases it before building its report
+        (the report reads every decision back); any later access reloads it from the dataset
+        parquet recorded in ``config.json``."""
+        if self._table is None:
+            self._table = self._reload_table()
+        return self._table
+
+    @table.setter
+    def table(self, value: pd.DataFrame) -> None:
+        self._table = value
+
+    def _dataset_path(self) -> Path | None:
+        path = ((read_json(self.run_dir.config_path) or {}).get("dataset") or {}).get("path")
+        return Path(path) if path and Path(path).is_file() else None
+
+    def _reload_table(self) -> pd.DataFrame:
+        from ..pipeline import ensure_outcomes, load_dataset
+
+        path = self._dataset_path()
+        if path is None:
+            raise CheckpointError("the replayed table was released and config.json names no dataset to reload")
+        return ensure_outcomes(load_dataset(path), self.cfg, arm_space=self.arm_space, segmenter=self.segmenter0)
+
+    def _release_for_report(self) -> None:
+        """Drop what a finished run no longer needs (reloadable) and return it to the OS."""
+        from ..data.loader import release_memory
+
+        self._epoch_cache = None
+        if self._dataset_path() is not None:
+            self._table = None
+        release_memory()
+
     # ----- per-epoch views of the stream (built on demand, never for the whole stream) ----------
     def _stream_frame(self, lo: int, hi: int, columns: list[str] | None = None) -> pd.DataFrame:
         """Rows ``lo:hi`` of the stream as a frame (index 0..), optionally only ``columns``."""
@@ -1618,6 +1653,7 @@ class SimulationRunner:
         try:
             from ..pipeline import build_report
 
+            self._release_for_report()  # the report reads every decision back
             build_report(self.run_dir.path, fitted=self.fitted)
             report_path = str(self.run_dir.report_path)
         except Exception as exc:  # noqa: BLE001 - the run itself succeeded
