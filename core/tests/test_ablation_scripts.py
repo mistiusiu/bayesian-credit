@@ -118,3 +118,14 @@ def test_clean_removes_finished_checkpoints_and_caches_only(tmp_path):
     assert clean.main(["--data-root", str(tmp_path), "--yes", "--unfinished"]) == 0
     assert not (live / "checkpoints").exists() and not (failed / "checkpoints").exists()
     assert not list(proc.glob("*.canonical.*"))
+
+
+@pytest.mark.parametrize("script", ["snapshot.sh", "restore.sh", "reproduce_ablation.sh"])
+def test_shell_scripts_parse_and_show_usage(script, tmp_path):
+    import subprocess
+
+    path = SCRIPTS.parent / script
+    assert subprocess.run(["bash", "-n", str(path)], check=False).returncode == 0
+    # no / wrong mode: print the header and exit 2 before touching Docker or the database
+    out = subprocess.run(["bash", str(path), "nope"], capture_output=True, text=True, cwd=tmp_path, check=False)
+    assert out.returncode == 2 and "scripts/" + script in out.stdout
