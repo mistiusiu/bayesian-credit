@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VENV ?= .venv
 PY := $(VENV)/bin/python
 
-.PHONY: help setup lock test lint verify infra infra-down worker api web pipeline synthetic data docker k8s clean ablation-pilot ablation-full ablation-clean
+.PHONY: help setup lock test lint verify infra infra-down worker api web pipeline synthetic data docker k8s clean ablation-pilot ablation-full ablation-clean snapshot restore
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -74,6 +74,12 @@ ablation-full: ## Reproduce the full-dataset ablation study (ABLATION_MODE=docke
 
 ablation-clean: ## List the caches an analysis left behind (ARGS=--yes deletes; keeps results and graph data)
 	python3 scripts/ablation/clean.py $(ARGS)
+
+snapshot: ## Bundle the database + every dataset, fit, run and study result (ABLATION_MODE; ARGS=--with-raw ...)
+	scripts/snapshot.sh $(ABLATION_MODE) $(ARGS)
+
+restore: ## Restore a snapshot bundle: make restore BUNDLE=path.tar.zst [ABLATION_MODE=docker|cli] [ARGS=--yes]
+	scripts/restore.sh $(BUNDLE) $(ABLATION_MODE) $(ARGS)
 
 clean: ## Remove caches and build outputs
 	rm -rf core/.pytest_cache api/.pytest_cache .ruff_cache frontend/dist
