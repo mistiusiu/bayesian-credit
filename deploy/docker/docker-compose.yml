@@ -4,6 +4,12 @@
 # Temporal UI:  http://localhost:8233   (every ingest / fit / portfolio / simulation is a workflow)
 # More workers: docker compose -f deploy/docker/docker-compose.yml up --scale worker=2
 #
+# The API image comes in two targets (docs/DEPLOY.md): plain (default) starts empty; bundled carries
+# the snapshot pinned in api/snapshot.lock.json and restores it into an empty database and ./data on
+# first start. Build one with BC_IMAGE_TARGET=bundled (needs data/image-snapshot), or run the
+# published one:  BC_API_IMAGE=ghcr.io/mistiusiu/bayesian-credit-api:bundled docker compose ... up --no-build
+# BC_SNAPSHOT_DOWNLOAD=true makes a plain image seed itself from Google Drive instead.
+#
 # Local development (API + worker from the Poetry venv, infrastructure in containers): `make infra`
 # starts only postgres + Temporal (5432 / 7233 / 8233 on localhost).
 #
@@ -26,6 +32,7 @@ x-app-env: &app-env
   TEMPORAL_NAMESPACE: default
   TEMPORAL_TASK_QUEUE: bayesian-credit-jobs
   TEMPORAL_UI_URL: http://localhost:8233
+  BC_SNAPSHOT_DOWNLOAD: ${BC_SNAPSHOT_DOWNLOAD:-false}
 
 x-temporal-db: &temporal-db
   DB: postgres12
@@ -112,7 +119,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.api
-    image: bayesian-credit-api:local
+      target: ${BC_IMAGE_TARGET:-plain}
+    image: ${BC_API_IMAGE:-bayesian-credit-api:local}
     user: *app-user
     environment:
       <<: *app-env
@@ -133,7 +141,7 @@ services:
 
   worker:
     # Runs every background job: `manage.py temporal_worker` supervises one `run_job` process per job.
-    image: bayesian-credit-api:local
+    image: ${BC_API_IMAGE:-bayesian-credit-api:local}
     command: ["worker"]
     user: *app-user
     environment:

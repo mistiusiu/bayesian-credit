@@ -9,6 +9,8 @@ data/raw
 data/processed
 data/artifacts
 data/runs
+data/snapshots
+data/backups
 api/db.sqlite3
 *.parquet
 *.pdf
