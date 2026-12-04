@@ -1,6 +1,14 @@
 # Bayesian Credit — API + Temporal job worker image (entrypoint modes: serve, worker, …)
-# Build from the repository root:  docker build -f deploy/docker/Dockerfile.api -t bayesian-credit-api .
-# Dependencies come from poetry.lock (main group only), installed into /opt/venv.
+# Build from the repository root; dependencies come from poetry.lock (main group only), in /opt/venv.
+#
+#   docker build -f deploy/docker/Dockerfile.api -t bayesian-credit-api .                  # = plain
+#   docker build -f deploy/docker/Dockerfile.api --target bundled -t bayesian-credit-api:bundled .
+#
+#   plain     the platform alone; starts empty (BC_SNAPSHOT_DOWNLOAD=true seeds it from Google Drive)
+#   bundled   plain + the snapshot bundle pinned in api/snapshot.lock.json (database dump, every dataset,
+#             fit, simulation and study result), restored into an empty database on first start.
+#             Needs the bundle in data/image-snapshot/:
+#               python3 api/apps/common/snapshots.py fetch --dest data/image-snapshot --from data/snapshots
 
 # ---------------------------------------------------------------- dependencies (Poetry)
 FROM python:3.14-slim AS deps
@@ -25,8 +33,8 @@ RUN /opt/poetry/bin/poetry install --only main --no-root --no-directory
 COPY core/ core/
 RUN /opt/poetry/bin/poetry install --only main --no-root
 
-# ---------------------------------------------------------------- runtime
-FROM python:3.14-slim
+# ---------------------------------------------------------------- app (shared by both targets)
+FROM python:3.14-slim AS app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -37,7 +45,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ARTIFACT_ROOT=/app/data/artifacts \
     LENDING_CLUB_PATH=/app/data/raw/Loan_status_2007-2020Q3.csv
 
-RUN useradd --create-home --uid 10001 app
+# postgresql-client: pg_restore for `manage.py seed_snapshot` (Debian's 17 = the compose server)
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 app
 WORKDIR /app
 
 COPY --from=deps /opt/venv /opt/venv
@@ -53,6 +64,16 @@ RUN chmod +x /app/entrypoint.sh && mkdir -p /app/data/artifacts /app/data/raw /a
 USER app
 WORKDIR /app/api
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/').status==200 else 1)"
+# start period: a first start may seed a snapshot (minutes) before gunicorn listens
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30m --start-interval=5s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/').status==200 else 1)"
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["serve"]
+
+# ---------------------------------------------------------------- bundled: the snapshot baked in
+FROM app AS bundled
+COPY data/image-snapshot/ /opt/bayesian-credit/snapshot/
+# The lock's file, intact: a missing or stale bundle stops the build here, not at start-up.
+RUN python /app/api/apps/common/snapshots.py verify /opt/bayesian-credit/snapshot
+
+# ---------------------------------------------------------------- plain (last = the default target)
+FROM app AS plain

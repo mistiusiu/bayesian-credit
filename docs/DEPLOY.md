@@ -11,7 +11,7 @@ bit-for-bit from its last checkpoint* (`docs/SIMULATION.md`).
 
 | Image | Dockerfile | Contents |
 |---|---|---|
-| `bayesian-credit-api` | `deploy/docker/Dockerfile.api` | `python:3.14-slim`; a Poetry build stage installs `poetry.lock` (main group: the `bayesian_credit` library, Django API, gunicorn, Temporal SDK) into `/opt/venv`; Temporal job worker, simulation CLI. Entrypoint modes: `serve` (API), `worker` (Temporal worker), `run-job <job_id>`, `simulate <run_dir>`, `resume <run_dir>`, `demo`. |
+| `bayesian-credit-api` | `deploy/docker/Dockerfile.api` | `python:3.14-slim`; a Poetry build stage installs `poetry.lock` (main group: the `bayesian_credit` library, Django API, gunicorn, Temporal SDK) into `/opt/venv`; Temporal job worker, simulation CLI, `pg_restore`. Two targets: `plain` (default) and `bundled` (below). Entrypoint modes: `serve` (seed, migrate, API), `seed` (restore the snapshot only), `worker` (Temporal worker), `run-job <job_id>`, `simulate <run_dir>`, `resume <run_dir>`, `demo`. |
 | `postgres:17-alpine` | upstream | One PostgreSQL instance: the API database `bc` and Temporal's `temporal` (persistence) and `temporal_visibility` databases. |
 | `temporalio/server:1.32.2` · `admin-tools:1.32.2` · `ui:2.56.1` | upstream | The workflow engine every background job runs on (on PostgreSQL), its schema / namespace tooling and the web UI. |
 | `bayesian-credit-web` | `deploy/docker/Dockerfile.frontend` | Vite production build served by nginx; `/api/` is proxied to `API_UPSTREAM` (default `http://api:8000`). |
@@ -22,6 +22,51 @@ Build from the repository root:
 docker build -f deploy/docker/Dockerfile.api      -t bayesian-credit-api:local .
 docker build -f deploy/docker/Dockerfile.frontend -t bayesian-credit-web:local .
 ```
+
+### Plain and bundled API images
+
+| Target | Tag on GHCR | On first start against an empty database |
+|---|---|---|
+| `plain` (the Dockerfile's default) | `ghcr.io/mistiusiu/bayesian-credit-api:latest` | Starts empty. With `BC_SNAPSHOT_DOWNLOAD=true` it seeds itself like the bundled image, downloading the snapshot from Google Drive into `<DATA_ROOT>/snapshots` first (about 3 min) unless a copy is already there |
+| `bundled` | `ghcr.io/mistiusiu/bayesian-credit-api:bundled` | Restores the snapshot baked into `/opt/bayesian-credit/snapshot` (about 10 s): the hopkins full ablation, i.e. 8 datasets, 8 fits, 16 simulations and the `ablation-*` study results, ready to browse |
+
+The snapshot is a `scripts/snapshot.sh` bundle (3.03 GiB) kept in the Google Drive folder
+[`Bayesian Credit`](https://drive.google.com/drive/folders/1dcs--1GeO9r46MwIpUqiBH-IfzXRylpc), shared as
+*anyone with the link can view*. `api/snapshot.lock.json` pins its name, size, SHA-256 and Drive file ID;
+a file that does not match is never built into an image or restored.
+
+`serve` runs `manage.py seed_snapshot` before `migrate` (`BC_SEED_SNAPSHOT=false` skips it). It acts
+only when the application database holds no dataset, fit or simulation: it unpacks the bundle, moves any
+`artifacts/` and `runs/ablation-*` already in the data root to `<DATA_ROOT>/backups/pre-seed-<time>/`,
+`pg_restore`s the dump in one transaction, rewrites the stored absolute paths to `DATA_ROOT` (as
+`scripts/restore.sh` does), and writes `<DATA_ROOT>/.snapshot-seeded`. That marker stops an emptied
+database from being refilled; delete it (or `entrypoint.sh seed --force`) to seed again. Only one API
+replica seeds at a time (a PostgreSQL advisory lock). The image's healthcheck allows 30 min to start, and
+the Kubernetes API Deployment has a matching startup probe.
+
+```bash
+# build the bundled image locally: stage the locked bundle (hard-linked from data/snapshots, or downloaded)
+python3 api/apps/common/snapshots.py fetch --dest data/image-snapshot --from data/snapshots
+docker build -f deploy/docker/Dockerfile.api --target bundled -t bayesian-credit-api:bundled .
+
+# run the published bundled image with compose (seeds ./data and the compose database on first start)
+BC_API_IMAGE=ghcr.io/mistiusiu/bayesian-credit-api:bundled \
+  docker compose -f deploy/docker/docker-compose.yml up -d --no-build
+```
+
+**CI** (`.github/workflows/ci.yml`) builds every image on every push and pull request, after the API and
+console tests pass. The `bundled` job fetches the snapshot from Drive once per lock version (then from
+the Actions cache) and verifies it before the build. Pushes to `main` publish `bayesian-credit-api:latest`,
+`:bundled` and `bayesian-credit-web:latest` to GHCR, plus `:<sha>` / `:bundled-<sha>` tags.
+
+**A new snapshot:** upload the bundle to the Drive folder, then pin it:
+
+```bash
+python3 api/apps/common/snapshots.py lock data/snapshots/<bundle>.tar.zst --drive-id <the file's Drive ID>
+```
+
+The Drive ID is in the file's share link (`/file/d/<id>/`). Commit the lock. The next `main` build
+publishes the new bundled image, and its new lock hash invalidates the CI cache.
 
 ## docker compose (laptop / single node)
 
@@ -80,7 +125,9 @@ config/          postgres-init.sh · temporal-setup.sh · temporal-dynamicconfig
 kubectl get storageclass
 # 2. secrets: edit deploy/k8s/secret.yaml (api-secrets: DJANGO_SECRET_KEY, DATABASE_URL;
 #    postgres-secrets: POSTGRES_PASSWORD, BC_DB_PASSWORD, TEMPORAL_DB_PASSWORD) — never commit real ones
-# 3. images: push to a registry the nodes can pull from (edit images: in kustomization.yaml)
+# 3. images: CI publishes ghcr.io/mistiusiu/bayesian-credit-{api,web}:latest (kustomization.yaml's
+#    images:). For the ablation results preloaded, set the api newTag to `bundled`. For your own build,
+#    push it to a registry the nodes can pull from and edit images:
 docker tag bayesian-credit-api:local ghcr.io/<you>/bayesian-credit-api:latest && docker push ...
 # 4. deploy
 kubectl apply -k deploy/k8s

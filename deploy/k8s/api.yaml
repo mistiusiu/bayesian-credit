@@ -31,6 +31,10 @@ spec:
           resources:
             requests: { cpu: "500m", memory: "1Gi" }
             limits:   { cpu: "2",    memory: "4Gi" }   # jobs run in the worker pods; this serves requests + shadow evaluate
+          startupProbe:        # a first start may seed a snapshot (bundled image) before it listens
+            httpGet: { path: /api/v1/health/, port: http }
+            periodSeconds: 10
+            failureThreshold: 180   # 30 min
           readinessProbe:
             httpGet: { path: /api/v1/health/, port: http }
             initialDelaySeconds: 15

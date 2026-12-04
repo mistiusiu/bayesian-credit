@@ -10,6 +10,9 @@ data:
   ARTIFACT_ROOT: /app/data/artifacts
   # Kaggle ethon0426/lending-club-20072020q1; point at accepted_2007_to_2018Q4.csv.gz for the legacy export
   LENDING_CLUB_PATH: /app/data/raw/Loan_status_2007-2020Q3.csv
+  # "true": an empty platform seeds itself with the snapshot in api/snapshot.lock.json (from Google Drive
+  # onto the PVC). The bundled image (newTag: bundled in kustomization.yaml) seeds without downloading.
+  BC_SNAPSHOT_DOWNLOAD: "false"
   GUNICORN_WORKERS: "2"
   GUNICORN_THREADS: "4"
   # Background jobs are Temporal workflows (temporal.yaml) executed by the worker Deployment.

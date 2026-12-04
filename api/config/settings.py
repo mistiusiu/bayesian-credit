@@ -14,6 +14,10 @@ Everything deployment-specific comes from the environment (12-factor):
 ``ARTIFACT_ROOT``        datasets, fits, simulation run dirs, job logs
                          (default ``<DATA_ROOT>/artifacts``)
 ``LENDING_CLUB_PATH``    Kaggle CSV (default ``<DATA_ROOT>/raw/Loan_status_2007-2020Q3.csv``, else the 2018Q4 export)
+``BC_SNAPSHOT_DIRS``     where ``manage.py seed_snapshot`` looks for the locked snapshot bundle
+                         (default ``/opt/bayesian-credit/snapshot``, where the bundled image has it)
+``BC_SNAPSHOT_DOWNLOAD`` else use ``<DATA_ROOT>/snapshots``, downloading the bundle there from Google
+                         Drive if missing (default off: a plain image starts empty)
 ``CORS_ALLOW_ALL_ORIGINS`` open CORS (default: on when debug); ``CORS_ALLOWED_ORIGINS`` list
 ``JOBS_SYNC``            run background jobs inline in the request (tests, ``manage.py demo --inline``)
 ``JOB_PROGRESS_INTERVAL`` seconds between job progress writes (default 2)
@@ -195,6 +199,13 @@ LENDING_CLUB_PATH = env_path(
         DATA_ROOT / "raw" / "Loan_status_2007-2020Q3.csv",
     ),
 )
+#: Where ``manage.py seed_snapshot`` looks for the bundle pinned in ``api/snapshot.lock.json`` (the
+#: bundled image carries it there). Not ``<DATA_ROOT>/snapshots`` by default: a fresh platform on a
+#: machine that keeps snapshots there (a reproduction) must start empty unless asked otherwise.
+SNAPSHOT_DIRS = [Path(p) for p in env_list("BC_SNAPSHOT_DIRS", ["/opt/bayesian-credit/snapshot"])]
+#: Otherwise seed from ``<DATA_ROOT>/snapshots``, downloading the bundle from Google Drive if it is not
+#: there yet (a plain image seeding itself).
+SNAPSHOT_DOWNLOAD = env_bool("BC_SNAPSHOT_DOWNLOAD", False)
 JOBS_SYNC = env_bool("JOBS_SYNC", False)
 JOB_PROGRESS_INTERVAL = float(os.environ.get("JOB_PROGRESS_INTERVAL", "2"))
 #: Dotted path of the job backend (``apps.common.backends``). Empty: ``InlineBackend`` when

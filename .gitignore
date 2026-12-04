@@ -225,6 +225,7 @@ data/artifacts/
 data/runs/
 data/snapshots/
 data/backups/
+data/image-snapshot/
 *.duckdb
 *.parquet
 node_modules/

@@ -1,0 +1,10 @@
+{
+  "about": "The snapshot bundle (scripts/snapshot.sh) the bundled image carries and a plain image can download at start-up. It is in the Google Drive folder below, shared as 'anyone with the link can view'. A file is used only if its size and SHA-256 match. After uploading a new snapshot: python3 api/apps/common/snapshots.py lock <bundle> --drive-id <its Drive file ID>.",
+  "drive_folder": "1dcs--1GeO9r46MwIpUqiBH-IfzXRylpc",
+  "file": {
+    "name": "bayesian-credit-hopkins-Precision-7820-Tower-20261129-235151.tar.zst",
+    "size": 3254698991,
+    "sha256": "ba67096ade18a837cc3acb6ec01e80e9dce05aa33ac38f8c3f2adbde8d4a1b40",
+    "drive_id": "1zz2VLRFKASpHreROkYK6fJOMgPaineDp"
+  }
+}
