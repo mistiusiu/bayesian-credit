@@ -98,6 +98,10 @@ scripts/restore.sh bayesian-credit-<host>-<time>.tar.zst docker   # or cli; asks
 | `data/artifacts/`: datasets' `loans.parquet` (`--no-datasets` leaves them out), fits, run directories, job logs | `data/raw/` (`--with-raw` adds the 1.8 GB CSV; otherwise `scripts/download_data.sh`) |
 | `data/runs/ablation-*`: results, `state.json`, `RESULTS.md`, PDFs, logs | loader caches, `data/runs/` pipeline runs |
 
+The bundled API image (`ghcr.io/mistiusiu/bayesian-credit-api:bundled`, [DEPLOY.md](DEPLOY.md#plain-and-bundled-api-images))
+carries the hopkins snapshot and restores it the same way on its first start, so a machine with only
+Docker gets the finished study without downloading or restoring anything by hand.
+
 The snapshot refuses while a job is queued or running (`--force` overrides). `restore.sh` checks the
 `.sha256`, moves what it replaces to `data/backups/pre-restore-<time>/` (a `pg_dump` of the current
 database, `data/artifacts`, `data/runs/ablation-*`), loads the database, rewrites the absolute paths it
